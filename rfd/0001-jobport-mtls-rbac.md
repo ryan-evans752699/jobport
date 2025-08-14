@@ -140,7 +140,7 @@ type JobManager struct {
     - Dedicated goroutine reads stdout/stderr as raw bytes
     - Output stored in Job.Output and fanned out to buffered channels
     - Non-blocking sends isolate slow clients
-    I- dle clients (>30s, configurable) closed with DeadlineExceeded
+    - Idle clients (>30s, configurable) closed with DeadlineExceeded
 
 ### Job Status Lifecycle
 
@@ -166,7 +166,9 @@ The `jobport` service streams job output (stdout and stderr) in real-time to mul
 
 The `jobport` service handles errors gracefully to ensure reliability and a good user experience.
 
-- **Server-Side Logging**: All errors (e.g., job failures, RBAC violations, transient failures) are logged with job ID and context using the Go standard library’s `log/slog` for structured logging. Errors use `ERROR` level, while job lifecycle events (e.g., start, stop, completion) use `INFO` level for debugging and monitoring.
+- **Server-Side Logging**: 
+  - All errors (e.g., job failures, RBAC violations, transient failures) are logged with job ID and context using the Go standard library’s `log/slog` for structured logging.
+  - Errors use `ERROR` level, while job lifecycle events (e.g., start, stop, completion) use `INFO` level for debugging and monitoring.
 - **Job Execution Errors**:
   - Invalid commands (e.g., empty `--command`) return `InvalidArgument` with “Error: command cannot be empty”.
   - Job execution failures (e.g., `exit 1`) result in `StreamOutput` closing with `FailedPrecondition` and `GetStatus` reporting `JobStatus.FAILED` with `error_message` populated from `Job.Err`.
@@ -174,7 +176,7 @@ The `jobport` service handles errors gracefully to ensure reliability and a good
   - RBAC violations (e.g., `owner` stopping another’s job) return `PermissionDenied` with “Error: only admins can stop jobs owned by others”.
   - Invalid job IDs (e.g., `jobctl stream --job-id invalid-uuid`) return `NotFound` with “Error: job not found”.
 - **Transient Failures**:
-  - Network issues (e.g., server `Unavailable`) use gRPC’s default retry mechanism, with CLI messages like “Error: server unavailable, please try again”.
+  - Network issues (e.g., server `Unavailable`) are not retried automatically and display CLI messages like “Error: server unavailable, please try again”.
   - CLI commands timeout after 10 seconds (configurable), returning “Error: request timed out”.
 - **Streaming Errors**:
   - Slow or disconnected clients have streams closed after 30 seconds (configurable) with `DeadlineExceeded`.
@@ -191,7 +193,7 @@ Commands are executed via `os/exec` without shell evaluation, capturing output a
 - **mTLS**: Enforces CA-signed client certificates with modern TLS cipher suites (see [Certificate Management](#tls--certificate-management)).
 - **RBAC**: Permissions checked per API call, restricting `owner` to own jobs and `readonly` to non-destructive actions (see **Authorization**).
 - **Command Execution**: Uses `os/exec` without shell evaluation to prevent injection (e.g., no pipe/semicolon interpretation).
-- **Certificate Misuse**: Manual certificate generation sufficient; rotation/revocation proposed for future.
+- **Certificate Misuse**: Manual certificate generation sufficient; rotation/revocation proposed for future releases.
 - **Data Isolation**: Thread-safe `JobManager` prevents data leaks between jobs/clients.
 
 ### Design Considerations
