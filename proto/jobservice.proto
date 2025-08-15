@@ -1,0 +1,59 @@
+syntax = "proto3";
+
+package jobservice;
+option go_package = "api/jobservicepb";
+
+import "google/protobuf/timestamp.proto";
+
+message StartJobRequest {
+  repeated string command = 1; // Command and arguments (e.g., ["ls", "-la"])
+}
+
+message StartJobResponse {
+  string job_id = 1; // Populated on success
+  string error_message = 2; // Optional, populated on failure (e.g., invalid command)
+}
+
+message StopJobRequest {
+  string job_id = 1;
+}
+
+message StopJobResponse {
+  bool success = 1;
+  string error_message = 2; // Optional, populated if success is false (e.g., RBAC violation)
+}
+
+message GetStatusRequest {
+  string job_id = 1;
+}
+
+enum JobStatus {
+  UNKNOWN = 0;
+  RUNNING = 1;
+  STOPPED = 2;
+  COMPLETED = 3;
+  FAILED = 4;
+}
+
+message GetStatusResponse {
+  JobStatus status = 1;
+  string owner = 2;
+  google.protobuf.Timestamp started_at = 3;
+  google.protobuf.Timestamp ended_at = 4; // Optional, null if not ended
+  string error_message = 5; // Optional, populated only if status is FAILED
+}
+
+message StreamOutputRequest {
+  string job_id = 1;
+}
+
+message OutputChunk {
+  bytes data = 1; // Real-time output chunk
+}
+
+service JobService {
+  rpc StartJob(StartJobRequest) returns (StartJobResponse);
+  rpc StopJob(StopJobRequest) returns (StopJobResponse);
+  rpc GetStatus(GetStatusRequest) returns (GetStatusResponse);
+  rpc StreamOutput(StreamOutputRequest) returns (stream OutputChunk);
+}
