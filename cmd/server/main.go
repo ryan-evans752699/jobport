@@ -19,20 +19,15 @@ import (
 	"jobport/internal/jobport"
 )
 
-// maxChunkSize ensures we never exceed gRPC’s 4 MB message limit.
-const maxChunkSize = 1 << 20 // 1 MiB
-
 // --------------------
 // JobServiceServer
 // --------------------
 
-// JobServiceServer implements the gRPC JobService and delegates job management to JobManager
 type JobServiceServer struct {
 	pb.UnimplementedJobServiceServer
 	manager *jobport.JobManager
 }
 
-// NewJobServiceServer initializes a new JobServiceServer with an empty JobManager
 func NewJobServiceServer() *JobServiceServer {
 	return &JobServiceServer{
 		manager: jobport.NewJobManager(),
@@ -165,6 +160,8 @@ func (s *JobServiceServer) GetStatus(ctx context.Context, req *pb.GetStatusReque
 	}, nil
 }
 
+const maxChunkSize = 1 << 20 // 1 MiB
+
 func (s *JobServiceServer) StreamOutput(req *pb.StreamOutputRequest, stream pb.JobService_StreamOutputServer) error {
 	cn, ou, err := extractClientRole(stream.Context())
 	if err != nil {
@@ -181,7 +178,7 @@ func (s *JobServiceServer) StreamOutput(req *pb.StreamOutputRequest, stream pb.J
 			return err
 		}
 
-		// Safe chunked streaming
+		// --- safe chunked streaming ---
 		for len(data) > 0 {
 			n := maxChunkSize
 			if len(data) < n {

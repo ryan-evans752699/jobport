@@ -20,24 +20,25 @@ import (
 // Job & JobEntry
 // =============================
 
+// Job represents a single background job
 type Job struct {
 	ID        string       // unique identifier
 	Owner     string       // client who started the job
 	Command   []string     // command executed
 	Status    pb.JobStatus // current job status
 	Output    *RingBuffer  // accumulated stdout/stderr
-	StartedAt time.Time
-	EndedAt   *time.Time
-	Err       error
+	StartedAt time.Time    // start time
+	EndedAt   *time.Time   // end time (nil if running)
+	Err       error        // any error encountered
 }
 
+// JobEntry wraps a Job and manages execution + broadcasting to clients
 type JobEntry struct {
 	Job       *Job
 	mu        sync.Mutex
 	cmd       *exec.Cmd
-	clients   map[chan []byte]struct{} // active subscriber channels
-	broadcast chan []byte              // internal broadcaster
-	done      chan struct{}            // signals job finished
+	clients   map[chan []byte]struct{} // active subscribers
+	newData   chan []byte               // central broadcast channel
 }
 
 // =============================
@@ -91,7 +92,7 @@ type JobManager struct {
 	maxOutputSize int
 }
 
-const DefaultMaxOutput = 5 * 1024 * 1024
+const DefaultMaxOutput = 5 * 1024 * 1024 // 5 MB
 
 func NewJobManager() *JobManager {
 	log.Printf("[%s] [DEBUG] New JobManager created", timestamp())
@@ -124,6 +125,7 @@ func (jm *JobManager) GetStatus(jobID string) (*Job, error) {
 // =============================
 
 func (jm *JobManager) StartJob(command []string, owner string) (string, error) {
+	log.Printf("[%s] [DEBUG] StartJob called by %s with command: %v", timestamp(), owner, command)
 	if len(command) == 0 {
 		return "", status.Errorf(codes.InvalidArgument, "command cannot be empty")
 	}
@@ -140,26 +142,24 @@ func (jm *JobManager) StartJob(command []string, owner string) (string, error) {
 
 	cmd := exec.CommandContext(context.Background(), command[0], command[1:]...)
 	je := &JobEntry{
-		Job:       job,
-		cmd:       cmd,
-		clients:   make(map[chan []byte]struct{}),
-		broadcast: make(chan []byte, 100), // small internal buffer
-		done:      make(chan struct{}),
+		Job: job,
+		cmd: cmd,
 	}
+
+	je.initBroadcaster()
 
 	jm.mu.Lock()
 	jm.jobs[jobID] = je
 	jm.mu.Unlock()
 
 	go je.executeJob()
-	go je.sendToBroadcast()
 
 	return jobID, nil
 }
 
 func (jm *JobManager) StopJob(jobID string) error {
-	je, ok := jm.GetJobEntry(jobID)
-	if !ok {
+	je, exists := jm.GetJobEntry(jobID)
+	if !exists {
 		return status.Errorf(codes.NotFound, "job %s not found", jobID)
 	}
 
@@ -171,15 +171,26 @@ func (jm *JobManager) StopJob(jobID string) error {
 	}
 
 	if je.cmd != nil && je.cmd.Process != nil {
+		log.Printf("[DEBUG] Sending interrupt to job %s", jobID)
 		if err := je.cmd.Process.Signal(os.Interrupt); err != nil {
 			log.Printf("[DEBUG] Failed to send interrupt: %v", err)
 		}
+
 		done := make(chan error, 1)
 		go func() { done <- je.cmd.Wait() }()
+
 		select {
 		case <-time.After(2 * time.Second):
-			_ = je.cmd.Process.Kill()
-		case <-done:
+			log.Printf("[DEBUG] Job %s did not exit on interrupt, killing", jobID)
+			if err := je.cmd.Process.Kill(); err != nil {
+				log.Printf("[DEBUG] Failed to kill job %s: %v", jobID, err)
+			}
+		case err := <-done:
+			if err != nil {
+				log.Printf("[DEBUG] Job %s exited with error: %v", jobID, err)
+			} else {
+				log.Printf("[DEBUG] Job %s exited cleanly", jobID)
+			}
 		}
 	}
 
@@ -187,17 +198,51 @@ func (jm *JobManager) StopJob(jobID string) error {
 	now := time.Now()
 	je.Job.EndedAt = &now
 	je.Job.Err = status.Errorf(codes.Canceled, "stopped by user")
-	close(je.done) // signal all subscribers job is done
+
+	close(je.newData)
 	return nil
 }
 
 // =============================
-// Job Execution & Output
+// Job Execution & Broadcasting
 // =============================
 
+func (je *JobEntry) initBroadcaster() {
+	je.newData = make(chan []byte, 128) // buffered
+	je.clients = make(map[chan []byte]struct{})
+
+	go func() {
+		for data := range je.newData {
+			je.mu.Lock()
+			for ch := range je.clients {
+				select {
+				case ch <- data:
+				default:
+					// drop only for this client
+				}
+			}
+			je.mu.Unlock()
+		}
+		je.mu.Lock()
+		for ch := range je.clients {
+			close(ch)
+		}
+		je.clients = nil
+		je.mu.Unlock()
+	}()
+}
+
+func (je *JobEntry) broadcastOutput(data []byte) {
+	select {
+	case je.newData <- data:
+	default:
+		// rarely full; main process continues
+	}
+}
+
 func (je *JobEntry) executeJob() {
-	stdout, _ := je.cmd.StdoutPipe()
-	stderr, _ := je.cmd.StderrPipe()
+	stdoutPipe, _ := je.cmd.StdoutPipe()
+	stderrPipe, _ := je.cmd.StderrPipe()
 
 	if err := je.cmd.Start(); err != nil {
 		je.mu.Lock()
@@ -205,13 +250,13 @@ func (je *JobEntry) executeJob() {
 		je.Job.Err = err
 		t := time.Now()
 		je.Job.EndedAt = &t
-		close(je.done)
 		je.mu.Unlock()
+		close(je.newData)
 		return
 	}
 
-	go je.streamPipe(stdout)
-	go je.streamPipe(stderr)
+	go je.streamPipe(stdoutPipe)
+	go je.streamPipe(stderrPipe)
 
 	err := je.cmd.Wait()
 
@@ -219,6 +264,7 @@ func (je *JobEntry) executeJob() {
 	defer je.mu.Unlock()
 	now := time.Now()
 	je.Job.EndedAt = &now
+
 	if err != nil {
 		je.Job.Status = pb.JobStatus_FAILED
 		je.Job.Err = err
@@ -226,7 +272,7 @@ func (je *JobEntry) executeJob() {
 		je.Job.Status = pb.JobStatus_COMPLETED
 	}
 
-	close(je.done) // all subscribers know job finished
+	close(je.newData)
 }
 
 func (je *JobEntry) streamPipe(pipe io.ReadCloser) {
@@ -236,8 +282,8 @@ func (je *JobEntry) streamPipe(pipe io.ReadCloser) {
 		if n > 0 {
 			data := make([]byte, n)
 			copy(data, buf[:n])
-			je.broadcast <- data // always send to broadcast
 			je.Job.Output.Write(data)
+			je.broadcastOutput(data)
 		}
 		if err != nil {
 			return
@@ -245,37 +291,15 @@ func (je *JobEntry) streamPipe(pipe io.ReadCloser) {
 	}
 }
 
-// Fan-out broadcaster: send broadcast to all clients, non-blocking
-func (je *JobEntry) sendToBroadcast() {
-	for {
-		select {
-		case data := <-je.broadcast:
-			je.mu.Lock()
-			for ch := range je.clients {
-				select {
-				case ch <- data:
-				default: // skip slow client
-				}
-			}
-			je.mu.Unlock()
-		case <-je.done:
-			je.mu.Lock()
-			for ch := range je.clients {
-				close(ch)
-			}
-			je.clients = nil
-			je.mu.Unlock()
-			return
-		}
-	}
-}
+// =============================
+// Client Subscription
+// =============================
 
-// SubscribeClient returns a channel that receives historical + live output
 func (je *JobEntry) SubscribeClient() <-chan []byte {
-	ch := make(chan []byte, 100)
+	ch := make(chan []byte, 64)
 	je.mu.Lock()
 	if je.clients == nil {
-		je.clients = make(map[chan []byte]struct{})
+		je.initBroadcaster()
 	}
 	je.clients[ch] = struct{}{}
 	history := je.Job.Output.Bytes()
@@ -290,7 +314,7 @@ func (je *JobEntry) SubscribeClient() <-chan []byte {
 	return ch
 }
 
-// StreamOutput streams job output to a single client
+// StreamOutput streams output to a client
 func (jm *JobManager) StreamOutput(ctx context.Context, jobID string, send func([]byte) error) error {
 	je, ok := jm.GetJobEntry(jobID)
 	if !ok {
@@ -298,7 +322,6 @@ func (jm *JobManager) StreamOutput(ctx context.Context, jobID string, send func(
 	}
 
 	clientCh := je.SubscribeClient()
-
 	for {
 		select {
 		case <-ctx.Done():
