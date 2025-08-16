@@ -20,32 +20,24 @@ import (
 // Job & JobEntry
 // =============================
 
-// Job represents a single background job
 type Job struct {
 	ID        string       // unique identifier
 	Owner     string       // client who started the job
 	Command   []string     // command executed
 	Status    pb.JobStatus // current job status
 	Output    *RingBuffer  // accumulated stdout/stderr
-	StartedAt time.Time    // start time
-	EndedAt   *time.Time   // end time (nil if running)
-	Err       error        // any error encountered
+	StartedAt time.Time
+	EndedAt   *time.Time
+	Err       error
 }
 
-// JobEntry wraps a Job and manages execution + broadcasting to clients
 type JobEntry struct {
 	Job       *Job
 	mu        sync.Mutex
 	cmd       *exec.Cmd
-	clients   map[chan []byte]struct{} // active client subscriptions
-	broadcast chan []byte              // live output broadcaster
-}
-
-// JobManager keeps track of all jobs in the system
-type JobManager struct {
-	jobs          map[string]*JobEntry
-	mu            sync.RWMutex
-	maxOutputSize int // e.g., 5 * 1024 * 1024
+	clients   map[chan []byte]struct{} // active subscriber channels
+	broadcast chan []byte              // internal broadcaster
+	done      chan struct{}            // signals job finished
 }
 
 // =============================
@@ -72,7 +64,6 @@ func (rb *RingBuffer) Write(p []byte) (int, error) {
 			rb.buffer[(rb.start+rb.length)%rb.size] = b
 			rb.length++
 		} else {
-			// overwrite oldest
 			rb.buffer[rb.start] = b
 			rb.start = (rb.start + 1) % rb.size
 		}
@@ -91,12 +82,17 @@ func (rb *RingBuffer) Bytes() []byte {
 }
 
 // =============================
-// JobManager Methods
+// JobManager
 // =============================
 
-const DefaultMaxOutput = 5 * 1024 * 1024 // 5 MB
+type JobManager struct {
+	jobs          map[string]*JobEntry
+	mu            sync.RWMutex
+	maxOutputSize int
+}
 
-// NewJobManager initializes an empty JobManager
+const DefaultMaxOutput = 5 * 1024 * 1024
+
 func NewJobManager() *JobManager {
 	log.Printf("[%s] [DEBUG] New JobManager created", timestamp())
 	return &JobManager{
@@ -105,7 +101,6 @@ func NewJobManager() *JobManager {
 	}
 }
 
-// GetJobEntry retrieves a JobEntry by ID
 func (jm *JobManager) GetJobEntry(jobID string) (*JobEntry, bool) {
 	jm.mu.RLock()
 	defer jm.mu.RUnlock()
@@ -114,7 +109,6 @@ func (jm *JobManager) GetJobEntry(jobID string) (*JobEntry, bool) {
 	return je, ok
 }
 
-// GetStatus returns the current state of a Job
 func (jm *JobManager) GetStatus(jobID string) (*Job, error) {
 	je, ok := jm.GetJobEntry(jobID)
 	if !ok {
@@ -129,9 +123,7 @@ func (jm *JobManager) GetStatus(jobID string) (*Job, error) {
 // Job Lifecycle
 // =============================
 
-// StartJob creates and runs a new Job asynchronously
 func (jm *JobManager) StartJob(command []string, owner string) (string, error) {
-	log.Printf("[%s] [DEBUG] StartJob called by %s with command: %v", timestamp(), owner, command)
 	if len(command) == 0 {
 		return "", status.Errorf(codes.InvalidArgument, "command cannot be empty")
 	}
@@ -151,7 +143,8 @@ func (jm *JobManager) StartJob(command []string, owner string) (string, error) {
 		Job:       job,
 		cmd:       cmd,
 		clients:   make(map[chan []byte]struct{}),
-		broadcast: make(chan []byte),
+		broadcast: make(chan []byte, 100), // small internal buffer
+		done:      make(chan struct{}),
 	}
 
 	jm.mu.Lock()
@@ -159,14 +152,14 @@ func (jm *JobManager) StartJob(command []string, owner string) (string, error) {
 	jm.mu.Unlock()
 
 	go je.executeJob()
+	go je.sendToBroadcast()
 
 	return jobID, nil
 }
 
-// StopJob attempts to terminate a running Job
 func (jm *JobManager) StopJob(jobID string) error {
-	je, exists := jm.GetJobEntry(jobID)
-	if !exists {
+	je, ok := jm.GetJobEntry(jobID)
+	if !ok {
 		return status.Errorf(codes.NotFound, "job %s not found", jobID)
 	}
 
@@ -178,26 +171,15 @@ func (jm *JobManager) StopJob(jobID string) error {
 	}
 
 	if je.cmd != nil && je.cmd.Process != nil {
-		log.Printf("[DEBUG] Sending interrupt to job %s", jobID)
 		if err := je.cmd.Process.Signal(os.Interrupt); err != nil {
 			log.Printf("[DEBUG] Failed to send interrupt: %v", err)
 		}
-
 		done := make(chan error, 1)
 		go func() { done <- je.cmd.Wait() }()
-
 		select {
 		case <-time.After(2 * time.Second):
-			log.Printf("[DEBUG] Job %s did not exit on interrupt, killing", jobID)
-			if err := je.cmd.Process.Kill(); err != nil {
-				log.Printf("[DEBUG] Failed to kill job %s: %v", jobID, err)
-			}
-		case err := <-done:
-			if err != nil {
-				log.Printf("[DEBUG] Job %s exited with error: %v", jobID, err)
-			} else {
-				log.Printf("[DEBUG] Job %s exited cleanly", jobID)
-			}
+			_ = je.cmd.Process.Kill()
+		case <-done:
 		}
 	}
 
@@ -205,25 +187,17 @@ func (jm *JobManager) StopJob(jobID string) error {
 	now := time.Now()
 	je.Job.EndedAt = &now
 	je.Job.Err = status.Errorf(codes.Canceled, "stopped by user")
-
-	// Close broadcaster and all client subscriptions
-	close(je.broadcast)
-	for ch := range je.clients {
-		close(ch)
-	}
-	je.clients = nil
-
-	log.Printf("[DEBUG] Job %s stopped", jobID)
+	close(je.done) // signal all subscribers job is done
 	return nil
 }
 
 // =============================
-// Job Execution & Broadcasting
+// Job Execution & Output
 // =============================
 
 func (je *JobEntry) executeJob() {
-	stdoutPipe, _ := je.cmd.StdoutPipe()
-	stderrPipe, _ := je.cmd.StderrPipe()
+	stdout, _ := je.cmd.StdoutPipe()
+	stderr, _ := je.cmd.StderrPipe()
 
 	if err := je.cmd.Start(); err != nil {
 		je.mu.Lock()
@@ -231,12 +205,13 @@ func (je *JobEntry) executeJob() {
 		je.Job.Err = err
 		t := time.Now()
 		je.Job.EndedAt = &t
+		close(je.done)
 		je.mu.Unlock()
 		return
 	}
 
-	go je.streamPipe(stdoutPipe)
-	go je.streamPipe(stderrPipe)
+	go je.streamPipe(stdout)
+	go je.streamPipe(stderr)
 
 	err := je.cmd.Wait()
 
@@ -244,7 +219,6 @@ func (je *JobEntry) executeJob() {
 	defer je.mu.Unlock()
 	now := time.Now()
 	je.Job.EndedAt = &now
-
 	if err != nil {
 		je.Job.Status = pb.JobStatus_FAILED
 		je.Job.Err = err
@@ -252,11 +226,7 @@ func (je *JobEntry) executeJob() {
 		je.Job.Status = pb.JobStatus_COMPLETED
 	}
 
-	close(je.broadcast)
-	for ch := range je.clients {
-		close(ch)
-	}
-	je.clients = nil
+	close(je.done) // all subscribers know job finished
 }
 
 func (je *JobEntry) streamPipe(pipe io.ReadCloser) {
@@ -266,7 +236,8 @@ func (je *JobEntry) streamPipe(pipe io.ReadCloser) {
 		if n > 0 {
 			data := make([]byte, n)
 			copy(data, buf[:n])
-			je.broadcastOutput(data)
+			je.broadcast <- data // always send to broadcast
+			je.Job.Output.Write(data)
 		}
 		if err != nil {
 			return
@@ -274,23 +245,34 @@ func (je *JobEntry) streamPipe(pipe io.ReadCloser) {
 	}
 }
 
-// BroadcastOutput sends data to all subscribed clients
-func (je *JobEntry) broadcastOutput(p []byte) {
-	je.mu.Lock()
-	defer je.mu.Unlock()
-	je.Job.Output.Write(p)
-
-	for ch := range je.clients {
-		// non-blocking per client
-		go func(c chan []byte, data []byte) {
-			c <- data
-		}(ch, p)
+// Fan-out broadcaster: send broadcast to all clients, non-blocking
+func (je *JobEntry) sendToBroadcast() {
+	for {
+		select {
+		case data := <-je.broadcast:
+			je.mu.Lock()
+			for ch := range je.clients {
+				select {
+				case ch <- data:
+				default: // skip slow client
+				}
+			}
+			je.mu.Unlock()
+		case <-je.done:
+			je.mu.Lock()
+			for ch := range je.clients {
+				close(ch)
+			}
+			je.clients = nil
+			je.mu.Unlock()
+			return
+		}
 	}
 }
 
 // SubscribeClient returns a channel that receives historical + live output
 func (je *JobEntry) SubscribeClient() <-chan []byte {
-	ch := make(chan []byte)
+	ch := make(chan []byte, 100)
 	je.mu.Lock()
 	if je.clients == nil {
 		je.clients = make(map[chan []byte]struct{})
@@ -308,23 +290,22 @@ func (je *JobEntry) SubscribeClient() <-chan []byte {
 	return ch
 }
 
-// StreamOutput streams job output to a single client, including historical output
+// StreamOutput streams job output to a single client
 func (jm *JobManager) StreamOutput(ctx context.Context, jobID string, send func([]byte) error) error {
 	je, ok := jm.GetJobEntry(jobID)
 	if !ok {
 		return status.Errorf(codes.NotFound, "job %s not found", jobID)
 	}
 
-	// Subscribe the client to receive both historical and live output
 	clientCh := je.SubscribeClient()
 
 	for {
 		select {
 		case <-ctx.Done():
-			return ctx.Err() // client disconnected
+			return ctx.Err()
 		case data, ok := <-clientCh:
 			if !ok {
-				return nil // job finished, broadcaster closed
+				return nil
 			}
 			if len(data) == 0 {
 				continue

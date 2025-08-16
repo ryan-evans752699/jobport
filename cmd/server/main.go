@@ -19,6 +19,13 @@ import (
 	"jobport/internal/jobport"
 )
 
+// maxChunkSize ensures we never exceed gRPC’s 4 MB message limit.
+const maxChunkSize = 1 << 20 // 1 MiB
+
+// --------------------
+// JobServiceServer
+// --------------------
+
 // JobServiceServer implements the gRPC JobService and delegates job management to JobManager
 type JobServiceServer struct {
 	pb.UnimplementedJobServiceServer
@@ -36,8 +43,6 @@ func NewJobServiceServer() *JobServiceServer {
 // mTLS / Role Helpers
 // --------------------
 
-// extractClientRole reads the client's certificate from the gRPC context
-// and returns the CommonName (CN) and OrganizationalUnit (OU) for RBAC purposes.
 func extractClientRole(ctx context.Context) (cn string, ou string, err error) {
 	p, ok := peer.FromContext(ctx)
 	if !ok {
@@ -58,7 +63,6 @@ func extractClientRole(ctx context.Context) (cn string, ou string, err error) {
 	return cn, ou, nil
 }
 
-// enforceRBAC checks if the client (based on OU/CN) is allowed to perform the given action
 func enforceRBAC(ou, action string, cn string, job *jobport.Job) error {
 	switch action {
 	case "start":
@@ -87,7 +91,6 @@ func enforceRBAC(ou, action string, cn string, job *jobport.Job) error {
 // gRPC Handlers
 // --------------------
 
-// StartJob handles the gRPC request to start a new job.
 func (s *JobServiceServer) StartJob(ctx context.Context, req *pb.StartJobRequest) (*pb.StartJobResponse, error) {
 	cn, ou, err := extractClientRole(ctx)
 	if err != nil {
@@ -106,7 +109,6 @@ func (s *JobServiceServer) StartJob(ctx context.Context, req *pb.StartJobRequest
 	return &pb.StartJobResponse{JobId: jobID}, nil
 }
 
-// StopJob handles stopping a running job.
 func (s *JobServiceServer) StopJob(ctx context.Context, req *pb.StopJobRequest) (*pb.StopJobResponse, error) {
 	cn, ou, err := extractClientRole(ctx)
 	if err != nil {
@@ -129,7 +131,6 @@ func (s *JobServiceServer) StopJob(ctx context.Context, req *pb.StopJobRequest) 
 	return &pb.StopJobResponse{Success: true}, nil
 }
 
-// GetStatus handles fetching the current status of a job.
 func (s *JobServiceServer) GetStatus(ctx context.Context, req *pb.GetStatusRequest) (*pb.GetStatusResponse, error) {
 	cn, ou, err := extractClientRole(ctx)
 	if err != nil {
@@ -164,7 +165,6 @@ func (s *JobServiceServer) GetStatus(ctx context.Context, req *pb.GetStatusReque
 	}, nil
 }
 
-// StreamOutput streams live output of a job to a connected client.
 func (s *JobServiceServer) StreamOutput(req *pb.StreamOutputRequest, stream pb.JobService_StreamOutputServer) error {
 	cn, ou, err := extractClientRole(stream.Context())
 	if err != nil {
@@ -181,7 +181,19 @@ func (s *JobServiceServer) StreamOutput(req *pb.StreamOutputRequest, stream pb.J
 			return err
 		}
 
-		return stream.Send(&pb.OutputChunk{Data: data})
+		// Safe chunked streaming
+		for len(data) > 0 {
+			n := maxChunkSize
+			if len(data) < n {
+				n = len(data)
+			}
+			chunk := data[:n]
+			data = data[n:]
+			if err := stream.Send(&pb.OutputChunk{Data: chunk}); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 

@@ -159,7 +159,6 @@ func streamCmd() *cobra.Command {
 					log.Fatalf("StreamOutput failed: %v", err)
 				}
 				os.Stdout.Write(chunk.Data)
-				os.Stdout.Write([]byte("\n"))
 			}
 		},
 	}
