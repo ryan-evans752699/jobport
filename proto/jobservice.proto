@@ -1,17 +1,17 @@
 syntax = "proto3";
 
 package jobservice;
-option go_package = "api/jobservicepb";
 
 import "google/protobuf/timestamp.proto";
 
+option go_package = "api/jobservicepb";
+
 message StartJobRequest {
-  repeated string command = 1; // Command and arguments (e.g., ["ls", "-la"])
+  repeated string command = 1;
 }
 
 message StartJobResponse {
-  string job_id = 1; // Populated on success
-  string error_message = 2; // Optional, populated on failure (e.g., invalid command)
+  string job_id = 1;
 }
 
 message StopJobRequest {
@@ -20,7 +20,7 @@ message StopJobRequest {
 
 message StopJobResponse {
   bool success = 1;
-  string error_message = 2; // Optional, populated if success is false (e.g., RBAC violation)
+  string error_message = 2; // Populated if success is false
 }
 
 message GetStatusRequest {
@@ -39,8 +39,7 @@ message GetStatusResponse {
   JobStatus status = 1;
   string owner = 2;
   google.protobuf.Timestamp started_at = 3;
-  google.protobuf.Timestamp ended_at = 4; // Optional, null if not ended
-  string error_message = 5; // Optional, populated only if status is FAILED
+  string error_message = 4; // Populated only if status is FAILED
 }
 
 message StreamOutputRequest {

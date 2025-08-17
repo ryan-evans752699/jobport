@@ -79,7 +79,7 @@ func (JobStatus) EnumDescriptor() ([]byte, []int) {
 
 type StartJobRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Command       []string               `protobuf:"bytes,1,rep,name=command,proto3" json:"command,omitempty"` // Command and arguments (e.g., ["ls", "-la"])
+	Command       []string               `protobuf:"bytes,1,rep,name=command,proto3" json:"command,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -123,8 +123,7 @@ func (x *StartJobRequest) GetCommand() []string {
 
 type StartJobResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	JobId         string                 `protobuf:"bytes,1,opt,name=job_id,json=jobId,proto3" json:"job_id,omitempty"`                      // Populated on success
-	ErrorMessage  string                 `protobuf:"bytes,2,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"` // Optional, populated on failure (e.g., invalid command)
+	JobId         string                 `protobuf:"bytes,1,opt,name=job_id,json=jobId,proto3" json:"job_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -162,13 +161,6 @@ func (*StartJobResponse) Descriptor() ([]byte, []int) {
 func (x *StartJobResponse) GetJobId() string {
 	if x != nil {
 		return x.JobId
-	}
-	return ""
-}
-
-func (x *StartJobResponse) GetErrorMessage() string {
-	if x != nil {
-		return x.ErrorMessage
 	}
 	return ""
 }
@@ -220,7 +212,7 @@ func (x *StopJobRequest) GetJobId() string {
 type StopJobResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Success       bool                   `protobuf:"varint,1,opt,name=success,proto3" json:"success,omitempty"`
-	ErrorMessage  string                 `protobuf:"bytes,2,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"` // Optional, populated if success is false (e.g., RBAC violation)
+	ErrorMessage  string                 `protobuf:"bytes,2,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"` // Populated if success is false
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -318,8 +310,7 @@ type GetStatusResponse struct {
 	Status        JobStatus              `protobuf:"varint,1,opt,name=status,proto3,enum=jobservice.JobStatus" json:"status,omitempty"`
 	Owner         string                 `protobuf:"bytes,2,opt,name=owner,proto3" json:"owner,omitempty"`
 	StartedAt     *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=started_at,json=startedAt,proto3" json:"started_at,omitempty"`
-	EndedAt       *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=ended_at,json=endedAt,proto3" json:"ended_at,omitempty"`                // Optional, null if not ended
-	ErrorMessage  string                 `protobuf:"bytes,5,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"` // Optional, populated only if status is FAILED
+	ErrorMessage  string                 `protobuf:"bytes,4,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"` // Populated only if status is FAILED
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -371,13 +362,6 @@ func (x *GetStatusResponse) GetOwner() string {
 func (x *GetStatusResponse) GetStartedAt() *timestamppb.Timestamp {
 	if x != nil {
 		return x.StartedAt
-	}
-	return nil
-}
-
-func (x *GetStatusResponse) GetEndedAt() *timestamppb.Timestamp {
-	if x != nil {
-		return x.EndedAt
 	}
 	return nil
 }
@@ -484,24 +468,22 @@ const file_jobservice_proto_rawDesc = "" +
 	"\x10jobservice.proto\x12\n" +
 	"jobservice\x1a\x1fgoogle/protobuf/timestamp.proto\"+\n" +
 	"\x0fStartJobRequest\x12\x18\n" +
-	"\acommand\x18\x01 \x03(\tR\acommand\"N\n" +
+	"\acommand\x18\x01 \x03(\tR\acommand\")\n" +
 	"\x10StartJobResponse\x12\x15\n" +
-	"\x06job_id\x18\x01 \x01(\tR\x05jobId\x12#\n" +
-	"\rerror_message\x18\x02 \x01(\tR\ferrorMessage\"'\n" +
+	"\x06job_id\x18\x01 \x01(\tR\x05jobId\"'\n" +
 	"\x0eStopJobRequest\x12\x15\n" +
 	"\x06job_id\x18\x01 \x01(\tR\x05jobId\"P\n" +
 	"\x0fStopJobResponse\x12\x18\n" +
 	"\asuccess\x18\x01 \x01(\bR\asuccess\x12#\n" +
 	"\rerror_message\x18\x02 \x01(\tR\ferrorMessage\")\n" +
 	"\x10GetStatusRequest\x12\x15\n" +
-	"\x06job_id\x18\x01 \x01(\tR\x05jobId\"\xef\x01\n" +
+	"\x06job_id\x18\x01 \x01(\tR\x05jobId\"\xb8\x01\n" +
 	"\x11GetStatusResponse\x12-\n" +
 	"\x06status\x18\x01 \x01(\x0e2\x15.jobservice.JobStatusR\x06status\x12\x14\n" +
 	"\x05owner\x18\x02 \x01(\tR\x05owner\x129\n" +
 	"\n" +
-	"started_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\tstartedAt\x125\n" +
-	"\bended_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\aendedAt\x12#\n" +
-	"\rerror_message\x18\x05 \x01(\tR\ferrorMessage\",\n" +
+	"started_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\tstartedAt\x12#\n" +
+	"\rerror_message\x18\x04 \x01(\tR\ferrorMessage\",\n" +
 	"\x13StreamOutputRequest\x12\x15\n" +
 	"\x06job_id\x18\x01 \x01(\tR\x05jobId\"!\n" +
 	"\vOutputChunk\x12\x12\n" +
@@ -549,20 +531,19 @@ var file_jobservice_proto_goTypes = []any{
 var file_jobservice_proto_depIdxs = []int32{
 	0, // 0: jobservice.GetStatusResponse.status:type_name -> jobservice.JobStatus
 	9, // 1: jobservice.GetStatusResponse.started_at:type_name -> google.protobuf.Timestamp
-	9, // 2: jobservice.GetStatusResponse.ended_at:type_name -> google.protobuf.Timestamp
-	1, // 3: jobservice.JobService.StartJob:input_type -> jobservice.StartJobRequest
-	3, // 4: jobservice.JobService.StopJob:input_type -> jobservice.StopJobRequest
-	5, // 5: jobservice.JobService.GetStatus:input_type -> jobservice.GetStatusRequest
-	7, // 6: jobservice.JobService.StreamOutput:input_type -> jobservice.StreamOutputRequest
-	2, // 7: jobservice.JobService.StartJob:output_type -> jobservice.StartJobResponse
-	4, // 8: jobservice.JobService.StopJob:output_type -> jobservice.StopJobResponse
-	6, // 9: jobservice.JobService.GetStatus:output_type -> jobservice.GetStatusResponse
-	8, // 10: jobservice.JobService.StreamOutput:output_type -> jobservice.OutputChunk
-	7, // [7:11] is the sub-list for method output_type
-	3, // [3:7] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	1, // 2: jobservice.JobService.StartJob:input_type -> jobservice.StartJobRequest
+	3, // 3: jobservice.JobService.StopJob:input_type -> jobservice.StopJobRequest
+	5, // 4: jobservice.JobService.GetStatus:input_type -> jobservice.GetStatusRequest
+	7, // 5: jobservice.JobService.StreamOutput:input_type -> jobservice.StreamOutputRequest
+	2, // 6: jobservice.JobService.StartJob:output_type -> jobservice.StartJobResponse
+	4, // 7: jobservice.JobService.StopJob:output_type -> jobservice.StopJobResponse
+	6, // 8: jobservice.JobService.GetStatus:output_type -> jobservice.GetStatusResponse
+	8, // 9: jobservice.JobService.StreamOutput:output_type -> jobservice.OutputChunk
+	6, // [6:10] is the sub-list for method output_type
+	2, // [2:6] is the sub-list for method input_type
+	2, // [2:2] is the sub-list for extension type_name
+	2, // [2:2] is the sub-list for extension extendee
+	0, // [0:2] is the sub-list for field type_name
 }
 
 func init() { file_jobservice_proto_init() }
