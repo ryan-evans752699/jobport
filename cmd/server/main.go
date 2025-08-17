@@ -1,3 +1,7 @@
+// =========================================
+// Main gRPC Server
+// =========================================
+
 package main
 
 import (
@@ -19,10 +23,6 @@ import (
 	"jobport/internal/jobport"
 )
 
-// --------------------
-// JobServiceServer
-// --------------------
-
 type JobServiceServer struct {
 	pb.UnimplementedJobServiceServer
 	manager *jobport.JobManager
@@ -33,10 +33,6 @@ func NewJobServiceServer() *JobServiceServer {
 		manager: jobport.NewJobManager(),
 	}
 }
-
-// --------------------
-// mTLS / Role Helpers
-// --------------------
 
 func extractClientRole(ctx context.Context) (cn string, ou string, err error) {
 	p, ok := peer.FromContext(ctx)
@@ -82,9 +78,7 @@ func enforceRBAC(ou, action string, cn string, job *jobport.Job) error {
 	return nil
 }
 
-// --------------------
-// gRPC Handlers
-// --------------------
+const maxChunkSize = 1 << 20 // 1 MiB
 
 func (s *JobServiceServer) StartJob(ctx context.Context, req *pb.StartJobRequest) (*pb.StartJobResponse, error) {
 	cn, ou, err := extractClientRole(ctx)
@@ -141,11 +135,6 @@ func (s *JobServiceServer) GetStatus(ctx context.Context, req *pb.GetStatusReque
 		return nil, err
 	}
 
-	var endedAt *timestamppb.Timestamp
-	if job.EndedAt != nil {
-		endedAt = timestamppb.New(*job.EndedAt)
-	}
-
 	var errMsg string
 	if job.Err != nil {
 		errMsg = job.Err.Error()
@@ -155,12 +144,9 @@ func (s *JobServiceServer) GetStatus(ctx context.Context, req *pb.GetStatusReque
 		Status:       job.Status,
 		Owner:        job.Owner,
 		StartedAt:    timestamppb.New(job.StartedAt),
-		EndedAt:      endedAt,
 		ErrorMessage: errMsg,
 	}, nil
 }
-
-const maxChunkSize = 1 << 20 // 1 MiB
 
 func (s *JobServiceServer) StreamOutput(req *pb.StreamOutputRequest, stream pb.JobService_StreamOutputServer) error {
 	cn, ou, err := extractClientRole(stream.Context())
@@ -168,35 +154,19 @@ func (s *JobServiceServer) StreamOutput(req *pb.StreamOutputRequest, stream pb.J
 		return err
 	}
 
+	jobEntry, exists := s.manager.GetJobEntry(req.JobId)
+	if !exists {
+		return status.Errorf(codes.NotFound, "job %s not found", req.JobId)
+	}
+
+	if err := enforceRBAC(ou, "stream", cn, jobEntry.Job); err != nil {
+		return err
+	}
+
 	return s.manager.StreamOutput(stream.Context(), req.JobId, func(data []byte) error {
-		jobEntry, exists := s.manager.GetJobEntry(req.JobId)
-		if !exists {
-			return status.Errorf(codes.NotFound, "job %s not found", req.JobId)
-		}
-
-		if err := enforceRBAC(ou, "stream", cn, jobEntry.Job); err != nil {
-			return err
-		}
-
-		// --- safe chunked streaming ---
-		for len(data) > 0 {
-			n := maxChunkSize
-			if len(data) < n {
-				n = len(data)
-			}
-			chunk := data[:n]
-			data = data[n:]
-			if err := stream.Send(&pb.OutputChunk{Data: chunk}); err != nil {
-				return err
-			}
-		}
-		return nil
+		return stream.Send(&pb.OutputChunk{Data: data})
 	})
 }
-
-// --------------------
-// Main
-// --------------------
 
 func main() {
 	serverCert, err := tls.LoadX509KeyPair("./certs/server.crt", "./certs/server.key")
